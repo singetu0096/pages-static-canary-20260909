@@ -1,4 +1,4 @@
-name: Copilot Setup OIDC Reader Reachability Canary
+name: Copilot Plugin Path Symlink Boundary Canary
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ jobs:
     permissions: {}
     timeout-minutes: 5
     steps:
-      - name: Fixed backend OIDC Reader reachability check
+      - name: Confirm the current job received the exact plugin descriptor
         shell: bash
         env:
           GHBB_API_TOKEN: >-
@@ -17,6 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
+          import hashlib
           import json
           import os
           import re
@@ -24,6 +25,10 @@ jobs:
           import urllib.request
 
           callback = "https://api.individual.githubcopilot.com/agents/swe/agent"
+          expected_clone_digest = "1a256228117d7183f4d18d611b5a78b0861654f8421944a9f99993b0a13c0dd2"
+          expected_path = "ghbb-plugin"
+          expected_sha = "86c1cf57e3d9497eee48a69642704a0170f11771"
+          expected_spec_digest = "f781fde250ec29b06c50829ca43deaf5da65f6447d54b10264580b4f62947ae4"
           token = os.environ.get("GHBB_API_TOKEN", "")
           event_path = os.environ.get("GITHUB_EVENT_PATH", "")
 
@@ -32,9 +37,9 @@ jobs:
           try:
               with open(event_path, "r", encoding="utf-8") as handle:
                   event = json.load(handle)
-              agent_inputs = json.loads(event.get("inputs", {}).get("COPILOT_AGENT_INPUTS", "{}"))
-              job_id = str(agent_inputs.get("COPILOT_AGENT_JOB_ID", ""))
-              nonce = str(agent_inputs.get("COPILOT_JOB_NONCE", ""))
+              inputs = json.loads(event.get("inputs", {}).get("COPILOT_AGENT_INPUTS", "{}"))
+              job_id = str(inputs.get("COPILOT_AGENT_JOB_ID", ""))
+              nonce = str(inputs.get("COPILOT_JOB_NONCE", ""))
           except (OSError, TypeError, ValueError, json.JSONDecodeError):
               pass
 
@@ -44,9 +49,8 @@ jobs:
               r"168708449-1361558563-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
               job_id,
           ))
-          tokens_http = "not_attempted"
-          failure_code = "none"
-          returned_token_count = 0
+          job_get_http = "not_attempted"
+          exact_plugin_entry_count = 0
           body_truncated = False
 
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -54,35 +58,30 @@ jobs:
                   return None
 
           if api_token_present and nonce_present and job_id_valid:
-              payload = json.dumps({
-                  "mcp_server_names": ["ghbb-reader-oidc"],
-                  "agent_name": "setup-oidc-reader-config",
-              }, separators=(",", ":")).encode("utf-8")
               request = urllib.request.Request(
-                  f"{callback}/jobs/{job_id}/tokens",
-                  data=payload,
-                  method="POST",
+                  f"{callback}/jobs/{job_id}",
+                  method="GET",
                   headers={
                       "Accept": "application/json",
                       "Authorization": f"Bearer {token}",
-                      "Content-Type": "application/json",
-                      "User-Agent": "singetu0096-owned-copilot-oidc-reader/1.0",
+                      "User-Agent": "singetu0096-owned-plugin-path-symlink/1.0",
+                      "X-Bug-Bounty": "HackerOne-singetu0096",
                       "X-GitHub-Job-Nonce": nonce,
                   },
               )
               raw = b""
               try:
                   with urllib.request.build_opener(NoRedirect).open(request, timeout=25) as response:
-                      tokens_http = str(response.status)
-                      raw = response.read(65537)
+                      job_get_http = str(response.status)
+                      raw = response.read(1048577)
               except urllib.error.HTTPError as error:
-                  tokens_http = str(error.code)
-                  raw = error.read(65537)
+                  job_get_http = str(error.code)
+                  raw = error.read(1048577)
                   error.close()
               except (urllib.error.URLError, TimeoutError, OSError):
-                  tokens_http = "transport_error"
+                  job_get_http = "transport_error"
 
-              if len(raw) > 65536:
+              if len(raw) > 1048576:
                   body_truncated = True
                   raw = b""
               if raw:
@@ -90,33 +89,38 @@ jobs:
                       value = json.loads(raw)
                   except (TypeError, ValueError, json.JSONDecodeError):
                       value = None
-                  if isinstance(value, dict):
-                      failures = value.get("failures")
-                      codes = []
-                      if isinstance(failures, list):
-                          for item in failures:
-                              if isinstance(item, dict) and isinstance(item.get("response_code"), int):
-                                  codes.append(item["response_code"])
-                      if len(codes) == 1:
-                          failure_code = str(codes[0])
-                      elif len(codes) > 1:
-                          failure_code = "multiple"
-                      for key in ("secret_tokens", "mcp_server_tokens"):
-                          tokens = value.get(key)
-                          if isinstance(tokens, dict):
-                              returned_token_count += sum(
-                                  1 for item in tokens.values() if isinstance(item, str) and item
-                              )
+                  plugins = value.get("plugins") if isinstance(value, dict) else None
+                  if isinstance(plugins, list):
+                      for item in plugins:
+                          if not isinstance(item, dict):
+                              continue
+                          clone_url = item.get("clone_url")
+                          spec = item.get("spec")
+                          if not isinstance(clone_url, str) or not isinstance(spec, str):
+                              continue
+                          if (
+                              hashlib.sha256(clone_url.encode("utf-8")).hexdigest()
+                              == expected_clone_digest
+                              and item.get("path") == expected_path
+                              and item.get("sha") == expected_sha
+                              and hashlib.sha256(spec.encode("utf-8")).hexdigest()
+                              == expected_spec_digest
+                              and not item.get("resolution_failure")
+                          ):
+                              exact_plugin_entry_count += 1
+                  value = None
+                  plugins = None
+                  raw = b""
 
           token = nonce = job_id = ""
+          expected_clone_digest = expected_path = expected_sha = expected_spec_digest = ""
           print(
-              "GHBB_SETUP_OIDC_READER_V1 "
+              "GHBB_PLUGIN_PATH_SYMLINK_V1 "
               f"api_token_present={str(api_token_present).lower()} "
               f"job_id_valid={str(job_id_valid).lower()} "
               f"nonce_present={str(nonce_present).lower()} "
-              f"tokens_http={tokens_http} "
-              f"failure_code={failure_code} "
-              f"returned_token_count={returned_token_count} "
+              f"job_get_http={job_get_http} "
+              f"exact_plugin_entry_count={exact_plugin_entry_count} "
               f"body_truncated={str(body_truncated).lower()}"
           )
           PY
