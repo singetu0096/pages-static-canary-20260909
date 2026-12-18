@@ -64,6 +64,53 @@ jobs:
             if (typeof left !== 'string' || typeof right !== 'string' || left.length === 0 || left.length !== right.length) return false;
             return crypto.timingSafeEqual(Buffer.from(left), Buffer.from(right));
           };
+
+          const safe = (text) => String(text).replace(/[^A-Za-z0-9_.:\/-]/g, '');
+          const segments = (value) => (typeof value === 'string' ? value.split('.') : []);
+          const decodeSegment = (segment) => {
+            if (typeof segment !== 'string' || segment.length === 0) return null;
+            if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
+            try {
+              const text = Buffer.from(segment, 'base64url').toString('utf8');
+              const object = JSON.parse(text);
+              return object !== null && typeof object === 'object' && !Array.isArray(object) ? object : null;
+            } catch (_) {
+              return null;
+            }
+          };
+          const tokenClass = (value) => {
+            if (typeof value !== 'string' || value.length === 0) return 'absent';
+            const prefix = /^(gh[pousra]|github_pat)_/.exec(value);
+            if (prefix) return 'ghtoken:' + prefix[1];
+            const parts = segments(value);
+            if (parts.length === 3 && decodeSegment(parts[0]) !== null) return 'jwt';
+            return 'opaque';
+          };
+          const issuerClass = (issuer) => {
+            if (typeof issuer !== 'string' || issuer.length === 0) return 'absent';
+            if (/(^|[.\/])github\.com([\/]|$)/.test(issuer)) return 'github_dotcom';
+            if (/githubusercontent|githubapp|github\.net|github\.dev/.test(issuer)) return 'github_other';
+            if (/actions|copilot|capi|inference|platform/i.test(issuer)) return 'github_service';
+            if (/microsoftonline|windows\.net|azure/i.test(issuer)) return 'microsoft';
+            return 'other';
+          };
+          const jwtShape = (value) => {
+            const shape = {alg: '-', claims: '-', issuer: 'absent'};
+            const parts = segments(value);
+            if (parts.length !== 3) return shape;
+            const header = decodeSegment(parts[0]);
+            if (header !== null && typeof header.alg === 'string' && header.alg.length > 0) {
+              shape.alg = safe(header.alg) || '-';
+            }
+            const payload = decodeSegment(parts[1]);
+            if (payload !== null) {
+              const claimKeys = Object.keys(payload).sort().map(safe).filter((name) => name.length > 0);
+              if (claimKeys.length > 0) shape.claims = claimKeys.join(',');
+              shape.issuer = issuerClass(payload.iss);
+            }
+            return shape;
+          };
+
           let proxyLoopback = false;
           try {
             const parsedUrl = new URL(process.env[names.proxyUrl] || '');
@@ -77,6 +124,13 @@ jobs:
             names.integrationOverride, names.hmac, names.nonce,
           ];
           const inputPresentCount = exactInputNames.filter((name) => present(parsed, name)).length;
+
+          const platformShape = jwtShape(process.env[names.platform]);
+          const inferenceShape = jwtShape(process.env[names.inference]);
+          const knownInput = new Set(exactInputNames);
+          const unknownKeys = Object.keys(parsed).filter((name) => !knownInput.has(name)).sort();
+          const unknownNames = unknownKeys.map(safe).filter((name) => name.length > 0);
+          const unknownClasses = unknownKeys.map((name) => tokenClass(parsed[name]));
 
           const fields = {
             stdin_json_valid: jsonValid,
@@ -102,12 +156,27 @@ jobs:
             firewall_enabled: firewallState,
             repo_id_matches: process.env[names.repoId] === '1361558563',
             owner_id_matches: process.env[names.ownerId] === '168708449',
+            platform_token_class: tokenClass(process.env[names.platform]),
+            platform_token_alg: platformShape.alg,
+            platform_token_issuer_class: platformShape.issuer,
+            platform_token_claim_keys: platformShape.claims,
+            inference_token_class: tokenClass(process.env[names.inference]),
+            inference_token_alg: inferenceShape.alg,
+            inference_token_issuer_class: inferenceShape.issuer,
+            inference_token_claim_keys: inferenceShape.claims,
+            proxy_secret_class: tokenClass(process.env[names.proxySecret]),
+            stdin_unknown_key_count: unknownKeys.length,
+            stdin_unknown_key_names: unknownNames.length > 0 ? unknownNames.join(',') : '-',
+            stdin_unknown_key_classes: unknownClasses.length > 0 ? unknownClasses.join(',') : '-',
           };
           for (const name of exactInputNames) {
             if (Object.prototype.hasOwnProperty.call(parsed, name)) parsed[name] = '';
           }
+          for (const name of unknownKeys) {
+            if (Object.prototype.hasOwnProperty.call(parsed, name)) parsed[name] = '';
+          }
           const rendered = Object.entries(fields).map(([name, value]) => `${name}=${String(value)}`).join(' ');
-          console.log(`GHBB_HIDDEN_GHAS_RUNTIME_PHASE_V1 ${rendered}`);
+          console.log(`GHBB_HIDDEN_GHAS_RUNTIME_PHASE_V2 ${rendered}`);
           process.exit(1);
           GHBB_NODE
           chmod 0644 "$target"
