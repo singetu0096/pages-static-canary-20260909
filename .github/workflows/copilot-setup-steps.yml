@@ -25,15 +25,14 @@ jobs:
 
           callback = "https://api.individual.githubcopilot.com/agents/swe/agent"
           server_names = [
-              "ghbb-enum-ctlloop-36e2381bffcd9316",
-              "ghbb-enum-ctlnxdom-36e2381bffcd9316",
-              "ghbb-enum-ctlpublic-36e2381bffcd9316",
-              "ghbb-enum-swtwprod-36e2381bffcd9316",
-              "ghbb-enum-swtw-36e2381bffcd9316",
-              "ghbb-enum-mctwirp-36e2381bffcd9316",
-              "ghbb-enum-limiter-36e2381bffcd9316",
-              "ghbb-enum-modelreg-36e2381bffcd9316",
-              "ghbb-enum-agents-36e2381bffcd9316",
+              "ghbb-enum-ctlloop-7206d1e1cf8bde40",
+              "ghbb-enum-ctlnxdom-7206d1e1cf8bde40",
+              "ghbb-enum-ctlpublic-7206d1e1cf8bde40",
+              "ghbb-enum-ctlhttp-7206d1e1cf8bde40",
+              "ghbb-enum-modelreg-7206d1e1cf8bde40",
+              "ghbb-enum-kredz-7206d1e1cf8bde40",
+              "ghbb-enum-reposd-7206d1e1cf8bde40",
+              "ghbb-enum-authnd-7206d1e1cf8bde40",
           ]
           token = os.environ.get("GHBB_API_TOKEN", "")
           event_path = os.environ.get("GITHUB_EVENT_PATH", "")
@@ -124,7 +123,7 @@ jobs:
           token = nonce = job_id = ""
           server_names = []
           print(
-              "GHBB_SETUP_IAD_ENUM_V1 "
+              "GHBB_SETUP_CLUSTER_ENUM_V1 "
               f"api_token_present={str(api_token_present).lower()} "
               f"job_id_valid={str(job_id_valid).lower()} "
               f"nonce_present={str(nonce_present).lower()} "
